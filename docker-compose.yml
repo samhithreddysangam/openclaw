@@ -1,0 +1,153 @@
+version: '3.8'
+
+services:
+  # ============================================
+  # PostgreSQL Database
+  # ============================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: agrifriend-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: agrifriend
+      POSTGRES_USER: agrifriend
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-agrifriend_secret_2024}
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend/src/models/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U agrifriend']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ============================================
+  # Ollama - Local LLM Server
+  # ============================================
+  ollama:
+    image: ollama/ollama:latest
+    container_name: agrifriend-ollama
+    restart: unless-stopped
+    environment:
+      OLLAMA_HOST: 0.0.0.0
+      OLLAMA_KEEP_ALIVE: 24h
+      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-llama3.2}
+      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-znbang/bge:small-en-v1.5-q8_0}
+      OLLAMA_VISION_MODEL: ${OLLAMA_VISION_MODEL:-llava}
+    ports:
+      - '11434:11434'
+    volumes:
+      - ollama_data:/root/.ollama
+      - ./scripts/ollama-pull.sh:/ollama-pull.sh
+    entrypoint:
+      - sh
+      - -c
+      - |
+        ollama serve &
+        sleep 3
+        chmod +x /ollama-pull.sh && /ollama-pull.sh
+        wait
+    healthcheck:
+      test: ['CMD-SHELL', 'ollama list | grep -q llama3.2']
+      interval: 30s
+      timeout: 30s
+      retries: 20
+      start_period: 180s
+
+  # ============================================
+  # ChromaDB Vector Database
+  # ============================================
+  chromadb:
+    image: chromadb/chroma:latest
+    container_name: agrifriend-chroma
+    restart: unless-stopped
+    environment:
+      IS_PERSISTENT: 'TRUE'
+      PERSIST_DIRECTORY: /chroma/chroma_data
+      ANONYMIZED_TELEMETRY: 'FALSE'
+    ports:
+      - '8000:8000'
+    volumes:
+      - chroma_data:/chroma/chroma_data
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:8000/api/v1/health']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ============================================
+  # Backend API Server
+  # ============================================
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: agrifriend-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      chromadb:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: agrifriend
+      DB_USER: agrifriend
+      DB_PASSWORD: ${DB_PASSWORD:-agrifriend_secret_2024}
+      CHROMA_URL: http://chromadb:8000
+      OLLAMA_URL: http://ollama:11434
+      OLLAMA_CHAT_MODEL: llama3.2
+      OLLAMA_EMBED_MODEL: znbang/bge:small-en-v1.5-q8_0
+      OLLAMA_VISION_MODEL: llava
+      JWT_SECRET: ${JWT_SECRET:-change-this-to-a-random-secret-in-production}
+      JWT_EXPIRY: 24h
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@agrifriend.io}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
+      FRONTEND_URL: http://localhost:3000
+      START_WHATSAPP: ${START_WHATSAPP:-false}
+    ports:
+      - '3001:3001'
+    volumes:
+      - backend_uploads:/app/uploads
+      - backend_sessions:/app/wa_sessions
+      - backend_logs:/app/logs
+    command: >
+      sh -c "npm run migrate && npx pm2-runtime start ecosystem.config.js --env production"
+
+  # ============================================
+  # Frontend Next.js App
+  # ============================================
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: agrifriend-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_URL: http://backend:3001
+    ports:
+      - '3000:3000'
+
+volumes:
+  postgres_data:
+    driver: local
+  ollama_data:
+    driver: local
+  chroma_data:
+    driver: local
+  backend_uploads:
+    driver: local
+  backend_sessions:
+    driver: local
+  backend_logs:
+    driver: local
