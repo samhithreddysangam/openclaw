@@ -107,7 +107,7 @@ docker run -d --name chromadb -p 8000:8000 chromadb/chroma
 
 ```bash
 cd backend
-cp .env.example .env
+cp ../.env.template .env
 # Edit .env with your database credentials
 npm install
 npm run build
@@ -119,7 +119,7 @@ pm2 start ecosystem.config.js --env production
 
 ```bash
 cd frontend
-cp .env.example .env
+cp ../.env.template .env
 # Edit NEXT_PUBLIC_API_URL
 npm install
 npm run build
